@@ -1,0 +1,15 @@
+/test
+/build/
+*.bin
+*.elf
+*.map
+.DS_Store
+/native/build/
+/native/managed_components/
+/native/sdkconfig
+/native/sdkconfig.old
+__pycache__/
+
+# Defense in depth: local binding configuration belongs outside Git.
+elrs-binding.json
+.binding-*

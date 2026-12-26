@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>SimLink · Switch-to-screen A/B test</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101419;color:#f0f3f5;font:16px/1.5 system-ui,sans-serif;--a:#51e3cf;--b:#ffbf78;--line:#364450}
+main{width:min(1140px,94%);margin:32px auto}
+h1,h2,h3,p{margin:0 0 .55em}
+h1{font-size:clamp(26px,4vw,40px);line-height:1.2;letter-spacing:-.04em}
+h2{font-size:22px;margin-top:1.35em}
+h3{font-size:18px}
+p,li,small{color:#bdcad3}
+small{display:block;font-size:14px}
+.tag{color:var(--a);font:bold 12px monospace;letter-spacing:.14em;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.box{background:#1b222a;border:1px solid var(--line);border-radius:16px;padding:20px;min-width:0}
+label{display:block;font-size:14px;color:#dbe4ea}
+select,input:not([type=range]),textarea,button{background:#10171d;border-radius:8px;color:#fff;border:1px solid #536474;min-height:44px;padding:8px 10px;font:inherit;width:100%;margin:4px 0 10px}
+button{color:var(--a);cursor:pointer;width:auto;margin:8px 0 0;font-size:14px}
+input[type=range]{accent-color:var(--a);width:100%;margin:10px 0}
+output,b{color:var(--a);font-variant-numeric:tabular-nums}
+#signal{height:245px;background:#000;display:grid;place-items:center;border:1px solid #445765;border-radius:10px;font:bold 20px system-ui;color:#91a0ad}
+#signal.on{background:#fff;color:#000}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+#live{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:5px;margin-top:10px;max-height:236px;overflow:auto}
+#live button{border-color:var(--line);color:#e1e9ee;font:13px monospace;margin:0;text-align:left;background:linear-gradient(to right,#174c47 var(--v),#141c22 var(--v))}
+#live button[aria-pressed=true]{border-color:var(--a)}
+#hint{margin-top:12px}
+li{margin:6px 0}
+ol{padding-left:22px}
+textarea{resize:vertical;font:16px monospace;line-height:1.6}
+.stats{display:grid;grid-template-columns:.6fr 1fr 1fr;gap:8px}
+.stats strong{display:block;color:var(--a);font-size:clamp(17px,2.1vw,25px);font-variant-numeric:tabular-nums}
+#usb h3,#usb strong{color:var(--b)}
+#fps{width:102px}
+#result{margin:16px 0;background:#173333;border:1px solid #296059;padding:15px 20px;border-radius:12px}
+footer{padding-top:18px}
+@media(max-width:770px){.grid{grid-template-columns:1fr}.box{padding:14px}main{margin:18px auto}.row{flex-wrap:wrap}#signal{height:170px}}
+</style>
+<main>
+<header>
+<div class="tag">SIMLINK &nbsp; / &nbsp; HELLORADIO V12 MAX</div>
+<h1>From a switch movement to the screen</h1>
+<p>Compare two controller setups. Start with the radio’s native Bluetooth and USB interfaces; name your test configurations below. The SimLink bench uses synthetic input, not ELRS.</p>
+</header>
+<h2>01 &nbsp; Choose an input</h2>
+<div class="grid">
+<section class="box">
+<label>Controller<select id="pad" aria-label="Controller"><option>Waiting for a controller…</option></select></label>
+<label>Axis or button<select id="channel" disabled></select></label>
+<label>Turn the field white when the value is<select id="direction"><option value="gt">Above the threshold</option><option value="lt">Below the threshold</option></select></label>
+<label>Threshold &nbsp; <output id="threshold">0.50</output><input id="limit" type="range" min="-1" max="1" step="0.01" value="0.5"></label>
+<small>Move a switch mapped to a joystick channel. Select the live reading that changes, then set the threshold midway between its two values.</small>
+</section>
+<section class="box">
+<div class="row"><strong id="state">No signal</strong><output id="value">—</output></div>
+<div id="signal">NO SIGNAL</div>
+<small id="hint">Connect a controller. With this tab active, press a button or move a stick. If it does not appear, use a Chromium-based browser and check the system controller settings.</small>
+</section>
+</div>
+<div id="live" aria-label="Live controller inputs"></div>
+<div class="row" style="margin-top:12px">
+<small>Input coverage since reset: <output id="coverage">No controller</output><br>Move each axis to both ends; press and release each button. Coverage is not a calibration or latency measurement.</small>
+<button id="reset-coverage" disabled>Reset input check</button>
+</div>
+<h2>02 &nbsp; Record both configurations</h2>
+<ol>
+<li>Frame the switch and a patch of the field side by side at the same height. Lock the camera exposure if possible.</li>
+<li>Record dark-to-light transitions. For each trial, subtract the frame number of the first visible switch movement from the first bright frame at the same point on the screen.</li>
+<li>Take at least 20 measurements per configuration, ideally in A–B–B–A blocks. Keep the display, camera and radio settings fixed, and check the mapping after switching devices.</li>
+</ol>
+<div class="row"><h2 style="margin:0">03 &nbsp; Compare the results</h2>
+<label>Camera capture rate (fps) &nbsp; <input id="fps" type="number" min="1" step="any" value="240"></label></div>
+<p>Enter the frame differences, separated by a space, comma or line break. Use the actual capture rate, not the slow-motion playback rate.</p>
+<div class="grid">
+<section class="box" id="bt"><h3>Configuration A</h3>
+<label>Label<input id="label-a" value="Radio Bluetooth" maxlength="60" autocomplete="off"></label>
+<label>Frame differences<textarea id="a" rows="3" placeholder="e.g. 8 9 10 8 11" autocomplete="off"></textarea></label>
+<div class="stats"><small>Trials<strong>0</strong></small><small>Median<strong>—</strong></small><small>P95<strong>—</strong></small></div>
+<small class="note"></small></section>
+<section class="box" id="usb"><h3>Configuration B</h3>
+<label>Label<input id="label-b" value="Radio USB" maxlength="60" autocomplete="off"></label>
+<label>Frame differences<textarea id="b" rows="3" placeholder="e.g. 5 6 6 7 5" autocomplete="off"></textarea></label>
+<div class="stats"><small>Trials<strong>0</strong></small><small>Median<strong>—</strong></small><small>P95<strong>—</strong></small></div>
+<small class="note"></small></section>
+</div>
+<div id="result" aria-live="polite"></div>
+<small id="precision"></small>
+<small>P95 is the nearest-rank 95th percentile: sort the trials and take position ⌈0.95 × count⌉. For small samples it is sensitive to the slowest trial.</small>
+<footer><p>The measurement includes switch travel, the controller, transport, OS, browser and display. WebFPV and Liftoff can differ: repeat the recording using the channel indicator in the simulator you actually play.</p>
+<small>This page runs locally and neither transmits nor stores results. Copy the numbers before closing it.</small></footer>
+</main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const fmt=(x,n=1)=>x.toFixed(n);
+const pad=el('pad'), channel=el('channel'), limit=el('limit'), live=el('live');
+let pickerKey=null, deviceKey=null, streams=[];
+// The same device can come back with the same index and ID between frames.
+// Force its coverage to reset even if no animation frame observed the gap.
+window.addEventListener('gamepaddisconnected',event=>{
+ if(String(event.gamepad.index)===pad.value){deviceKey=null;pickerKey=null;}
+});
+function resetLimit(){
+ const s=streams[channel.selectedIndex];
+ limit.min=s?.button?'0':'-1';limit.value='0.5';
+ el('direction').value='gt';
+}
+channel.onchange=resetLimit;
+function resetCoverage(){
+ for(const stream of streams){stream.min=Infinity;stream.max=-Infinity;}
+}
+el('reset-coverage').onclick=resetCoverage;
+function showCoverage(){
+ el('reset-coverage').disabled=!streams.length;
+ const axes=streams.filter(s=>!s.button),buttons=streams.filter(s=>s.button);
+ const value=!streams.length?'No controller':
+  'Axes '+axes.filter(s=>s.min<=-.95&&s.max>=.95).length+'/'+axes.length+
+  ' · Buttons '+buttons.filter(s=>s.min<=.1&&s.max>=.9).length+'/'+buttons.length;
+ if(el('coverage').textContent!==value)el('coverage').textContent=value;
+}
+function draw(){
+ let pads=[];
+ try{pads=Array.from(navigator.getGamepads()).filter(p=>p&&p.connected!==false)}
+ catch{el('hint').textContent='Gamepad API unavailable. Allow gamepad access and open this page in a secure context such as localhost.'}
+ const key=JSON.stringify(pads.map(p=>[p.index,p.id,p.axes.length,p.buttons.length]));
+ if(key!==pickerKey){
+  const before=pad.value;pickerKey=key;
+  pad.replaceChildren(...pads.map(p=>new Option('#'+p.index+' · '+p.id,p.index)));
+  if(!pads.length)pad.add(new Option('Waiting for a controller…',''));
+  else if(pads.some(p=>String(p.index)===before))pad.value=before;
+ }
+ const dev=pads.find(p=>String(p.index)===pad.value);
+ const id=dev?JSON.stringify([dev.index,dev.id,dev.axes.length,dev.buttons.length]):'';
+ if(id!==deviceKey){
+  deviceKey=id;streams=[];live.replaceChildren();channel.replaceChildren();
+  if(dev){
+   for(const button of [false,true]){
+    const arr=button?dev.buttons:dev.axes;
+    for(let i=0;i<arr.length;i++){
+     const title=(button?'Button ':'Axis ')+(i+1);
+     const item=document.createElement('button'), idx=streams.length;
+     item.onclick=()=>{channel.selectedIndex=idx;resetLimit()};
+     live.append(item);channel.add(new Option(title,idx));
+     streams.push({button,i,title,item,min:Infinity,max:-Infinity});
+    }
+   }
+   el('hint').textContent='Record the same patch of the field. Readings update with the browser display.';
+  }else if(pickerKey!=='[]'||el('hint').textContent.startsWith('Record'))el('hint').textContent='Connect a controller, then move a stick or press a button with this tab active.';
+  channel.disabled=!streams.length;resetLimit();
+ }
+ let value=null;
+ streams.forEach((s,idx)=>{
+  const {button,i,title,item}=s;
+  const raw=button?dev.buttons[i].value:dev.axes[i];
+  if(!Number.isFinite(raw))return;
+  s.min=Math.min(s.min,raw);s.max=Math.max(s.max,raw);
+  const active=idx===channel.selectedIndex;
+  if(active)value=raw;
+  const label=title+'  '+fmt(raw,2);
+  if(item.textContent!==label){item.textContent=label;item.style.setProperty('--v',(button?raw:(1+raw)/2)*100+'%')}
+  if(item.getAttribute('aria-pressed')!==String(active))item.setAttribute('aria-pressed',active);
+ });
+ showCoverage();
+ const on=value!==null&&(el('direction').value==='gt'?value>+limit.value:value<+limit.value);
+ el('threshold').textContent=fmt(+limit.value,2);
+ el('value').textContent=value===null?'—':fmt(value,3);
+ el('state').textContent=value===null?'No signal':on?'Bright':'Dark';
+ el('signal').textContent=value===null?'NO SIGNAL':'';
+ el('signal').classList.toggle('on',on);
+ requestAnimationFrame(draw);
+}
+function report(){
+ const fps=+el('fps').value, valid=fps>=1&&Number.isFinite(fps);
+ const ms=x=>fmt(1000*x/fps)+' ms';
+ const medians=['a','b'].map(id=>{
+  const field=el(id), box=field.closest('section'),out=box.querySelectorAll('strong');
+  const tokens=field.value.split(/[\s,;]+/).filter(Boolean);
+  const ok=tokens.every(x=>/^\d+$/.test(x)&&Number.isSafeInteger(+x));
+  const arr=ok?tokens.map(Number).sort((a,b)=>a-b):[];
+  const n=arr.length;
+  out[0].textContent=ok?n:'—';out[1].textContent=out[2].textContent='—';
+  box.querySelector('.note').textContent=!ok?'Enter nonnegative whole numbers only.':n&&n<20?'Fewer than 20 trials. Treat this as preliminary.':'';
+  if(!n||!valid)return null;
+  const m=(arr[Math.floor((n-1)/2)]+arr[Math.floor(n/2)])/2;
+  out[1].textContent=ms(m);out[2].textContent=ms(arr[Math.ceil(n*0.95)-1]);
+  return m;
+ });
+ const [a,b]=medians, d=a-b;
+ const label=id=>el('label-'+id).value.trim()||'Unnamed';
+ el('precision').textContent=valid?'One camera frame is '+fmt(1000/fps,2)+' ms. Switch travel and display refresh add uncertainty.':'';
+ el('result').textContent=!valid?'Enter a capture rate of at least 1 fps.':a===null||b===null?'Enter both series to compare medians.':d===0?'Both series have the same median.':'Lower median: '+(d>0?'B ('+label('b')+')':'A ('+label('a')+')')+' by '+ms(Math.abs(d))+' ('+fmt(Math.abs(d))+' frames).'+(Math.abs(d)<1?' The difference is less than one camera frame.':'');
+}
+for(const id of ['a','b','fps','label-a','label-b'])el(id).addEventListener('input',report);
+report();draw();
+</script>
+</html>
