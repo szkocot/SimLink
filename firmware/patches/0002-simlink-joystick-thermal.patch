@@ -1,0 +1,241 @@
+From 12ebe35c4d4435cbc918f445cd46cf9671b1d5d1 Mon Sep 17 00:00:00 2001
+From: Szymon Kocot <478549+szkocot@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 05:44:58 +0100
+Subject: [PATCH 2/2] SimLink: 8 axes + 4 buttons, joystick on by default, 1 s
+ status line with temperature guard
+
+Channels 1..8 -> X,Y,Z,Rx,Ry,Rz,Slider,Slider; 9..12 -> buttons 1..4 (EdgeTX/ChiplessLRS layout).
+Link lost: sticks mid, throttle and buttons low. Joystick on unless TXJOY 0.
+Status line on CDC once per second (never blocks): TEMP_C, TEMP_STATE OK/WARN/CUT, TEMP_MAX_C, LQ, RSSI, RATE, CUT.
+Thermal guard: die temperature 1 Hz, warn 60 C, hard cut 75 C (neutral joystick + stop receive loop, latched).
+TXREBOOT command; testing 12-channel host expectations updated.
+---
+ firmware/main/targets/esp32/clean_cmd.h       | 14 ++++++++
+ firmware/main/targets/esp32/joystick_report.h | 16 +++++----
+ firmware/main/targets/esp32/serial_port.h     | 33 ++++++++++++++++---
+ firmware/main/targets/esp32s3/usb_joystick.c  | 21 +++++++++---
+ firmware/main/targets/esp32s3/usb_joystick.h  |  8 ++++-
+ tests/host_test.c                             |  8 +++--
+ 6 files changed, 80 insertions(+), 20 deletions(-)
+
+diff --git a/firmware/main/targets/esp32/clean_cmd.h b/firmware/main/targets/esp32/clean_cmd.h
+index c6aaa7a..80dff55 100644
+--- a/firmware/main/targets/esp32/clean_cmd.h
++++ b/firmware/main/targets/esp32/clean_cmd.h
+@@ -27,8 +27,22 @@ static int chip_temp(void) {                 // inside the chip, in C, with the
+     static int fix, known; if (!known) { fix=temperature_sensor_ll_load_calib_param(); known=1; }
+     return (int)lrintf(phy_get_tsens_value()-fix/10.f);
+ }
++// SimLink: die temperature once per second, warn from 60 C, hard cut from 75 C. The cut
++// neutralises the joystick (serial_port.h: joy_run) and ends the receive loop: the radio
++// stops capturing and the board cools down. Latched until the board is reset.
+ static int flrc_text(char *h, int n);          // elrs_cmd.h
+ static int rate_force; static volatile bool rate_again; static bool clean_quit;          // test: stay at this rate number (0 = search); leave the link for the raw commands
++static void thermal_poll(void) {
++    static int64_t next_us;
++    const int64_t now = esp_timer_get_time();
++    if (now < next_us) return;
++    next_us = now + 1000000;
++    const int t = chip_temp();
++    if (t > -40 && t < 125) { joy_temp_c = t; if (t > joy_temp_max_c) joy_temp_max_c = t; }
++    if (!joy_temp_cut && t >= SIMLINK_TEMP_CUT_C) {
++        joy_temp_cut = true; tune.on = 0; clean_quit = true;     // ends elrs_dual_run(); neutral joystick stays
++    }
++}
+ static __attribute__((noinline)) void clean_poll(void) {
+     char l[128];
+     int r=burst_serial_poll_line(l,sizeof l);
+diff --git a/firmware/main/targets/esp32/joystick_report.h b/firmware/main/targets/esp32/joystick_report.h
+index e08182d..21472cf 100644
+--- a/firmware/main/targets/esp32/joystick_report.h
++++ b/firmware/main/targets/esp32/joystick_report.h
+@@ -1,15 +1,19 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+-// The USB joystick's report (usb_joystick.c): channels 1 to 8 as axes, 9 to 16 as buttons. Also builds on a PC (tests/).
++// SimLink joystick report: 8 axes from channels 1..8 (X, Y, Z, Rx, Ry, Rz, Slider, Slider) and
++// buttons 1..4 from channels 9..12, the EdgeTX classic joystick layout also used by ChiplessLRS.
++// Channels are in CRSF units (172..1811); an axis is 0..2047, the middle 992 is 1024*, and a
++// button is pressed in the upper switch position (above 1395), not in the middle. Also builds on a PC (tests/).
+ #pragma once
+ #include "channels.h"
+ #include "../esp32s3/usb_joystick.h"
+-// Channels in CRSF units: 172 to 1811 becomes 0 to 2047, the middle (992) 1024. A button is pressed above the middle.
+-// lost: no packets any more. Sticks to the middle, throttle (channel 3) down, channel 5 (arm) off and its copy, button 6, too; the others stay.
++enum { JOY_CHANNELS = JOY_AXES + JOY_BUTTONS, JOY_PRESSED = 1395 };
+ static joy_report_t joy_report(const uint16_t ch[CHANNELS], bool lost) {
+     joy_report_t r = {0};
+-    for (int k = 0; k < CHANNELS; k++) {
+-        int v = ch[k]; if (lost && (k < 5 || k == 13)) v = k == 2 || k > 3 ? 172 : 992;
+-        if (k >= JOY_AXES) { if (v > 1100) r.buttons |= (uint8_t)(1 << (k - JOY_AXES)); continue; }
++    for (int k = 0; k < JOY_CHANNELS; k++) {
++        int v = ch[k];
++        // lost: sticks to the middle, throttle (channel 3) and all buttons low.
++        if (lost) v = k == 2 || k >= JOY_AXES ? 172 : 992;
++        if (k >= JOY_AXES) { if (v > JOY_PRESSED) r.buttons |= (uint8_t)(1 << (k - JOY_AXES)); continue; }
+         v = scale_to(v, 172, 1811, 0, JOY_MAX); r.axis[k] = (uint16_t)(v < 0 ? 0 : v > JOY_MAX ? JOY_MAX : v);
+     }
+     return r;
+diff --git a/firmware/main/targets/esp32/serial_port.h b/firmware/main/targets/esp32/serial_port.h
+index 4644abd..88b7b0f 100644
+--- a/firmware/main/targets/esp32/serial_port.h
++++ b/firmware/main/targets/esp32/serial_port.h
+@@ -147,23 +147,44 @@ static void ser_auto_wifi(uint32_t now) {
+     ELRS_REPLY("TXS no transmitter heard: Wi-Fi page\n"); elrs_set_setup_flag(1); vTaskDelay(pdMS_TO_TICKS(20)); esp_restart();
+ }
+ // USB joystick (usb_joystick.c): with every packet, and once more when the link is lost. Nothing before the first packet.
++// SimLink thermal guard: die temperature is read once per second. From 60 C it is reported as warn;
++// from 75 C the joystick is neutral and the receive loop stops, latched until the board is reset.
++enum { SIMLINK_TEMP_WARN_C = 60, SIMLINK_TEMP_CUT_C = 75 };
++static bool joy_temp_cut; static int joy_temp_c, joy_temp_max_c;
++static int chip_temp(void);                      // clean_cmd.h
++static void thermal_poll(void);                  // clean_cmd.h
+ static void joy_run(void) {
+-    static unsigned seen; static bool was_lost=true, waiting; const bool lost=out_lost; const unsigned now=ser_packets;
++    static unsigned seen; static bool was_lost=true, waiting; const bool lost=out_lost || joy_temp_cut; const unsigned now=ser_packets;
+     if (!usb_joy_on || !out_seen) return;
+     if (now!=seen || lost!=was_lost) { seen=now; was_lost=lost; waiting=true; }
+     if (!waiting && usb_joy_known()) return;
+     uint16_t ch[CHANNELS]; portENTER_CRITICAL(&dual.mux); memcpy(ch,chan,sizeof ch); portEXIT_CRITICAL(&dual.mux);
+     const joy_report_t r=joy_report(ch,lost); waiting=!usb_joy_send(&r);
+ }
+-// TXJOY 1/0: USB as serial port and joystick, or only the serial port; stored, restarts. TXJOY? | TXBOOT: to the boot loader, for flashing
++// SimLink: one status line per second on the CDC port for tools/temperature_viewer.py:
++//   TEMP_C <c> ELAPSED_S <s> TEMP_STATE <OK|WARN|CUT> TEMP_MAX_C <c> LQ <pct> RSSI <dbm> RATE <code> CUT <0|1>
++// Written only when the host has the port open and room is left; never blocks the joystick.
++static void status_run(void) {
++    static int64_t next_us;
++    const int64_t now = esp_timer_get_time();
++    if (now < next_us) return;
++    next_us = now + 1000000;
++    char s[160];
++    const int n = snprintf(s, sizeof s, "TEMP_C %d ELAPSED_S %.1f TEMP_STATE %s TEMP_MAX_C %d LQ %d RSSI %d RATE %d CUT %d\n",
++                           joy_temp_c, (double)now / 1000000.0,
++                           joy_temp_cut ? "CUT" : joy_temp_c >= SIMLINK_TEMP_WARN_C ? "WARN" : "OK",
++                           joy_temp_max_c, (int)ser_link.lq, (int)ser_link.rssi, (int)ser_link.rate, (int)joy_temp_cut);
++    if (n > 0) (void)usb_joy_notify(s, (size_t)n < sizeof s ? (size_t)n : sizeof s - 1);
++}
++// TXJOY 1/0: USB as serial port and joystick, or only the serial port; stored, restarts. TXJOY? | TXBOOT: to the boot loader, for flashing. TXREBOOT (SimLink): plain restart
+ static bool joy_command(const char *l) {
+-    int v; const bool on=sscanf(l,"TXJOY %d",&v)==1, boot=!strcmp(l,"TXBOOT");
++    int v; const bool on=sscanf(l,"TXJOY %d",&v)==1, boot=!strcmp(l,"TXBOOT"), reboot=!strcmp(l,"TXREBOOT");
+     if (!strcmp(l,"TXJOY?")) { char h[200]; usb_joy_text(h,sizeof h); ELRS_REPLY("%s",h); return true; }
+-    if (!on && !boot) return false;
++    if (!on && !boot && !reboot) return false;
+     if (on && v!=0 && v!=1) { ELRS_REPLY("TXERR args\n"); return true; }
+     if (chan_armed && !out_lost) { ELRS_REPLY("TXERR armed\n"); return true; }        // a restart stops the outputs
+     if (on && !usb_joy_store(v)) { ELRS_REPLY("TXERR nvs\n"); return true; }
+-    ELRS_REPLY(on ? "TXOK saved, restarting\n" : "TXOK boot loader\n"); vTaskDelay(pdMS_TO_TICKS(100));
++    ELRS_REPLY(on ? "TXOK saved, restarting\n" : reboot ? "TXOK restarting\n" : "TXOK boot loader\n"); vTaskDelay(pdMS_TO_TICKS(100));
+     if (boot) usb_joy_bootloader();
+     esp_restart();
+ }
+@@ -174,7 +195,9 @@ static void ser_run(void *arg) {
+         if (ser_again) { ser_again=false; ser_configure(); in.n=0; }
+         ser_uplink(); ser_button_led(out_clock()); ser_auto_wifi(out_clock());
+         if (bind_at && (int32_t)(out_clock()-bind_at)>=0) { ELRS_REPLY("TXS going to bind mode\n"); vTaskDelay(20); bind_start(); }
++        thermal_poll();
+         joy_run();
++        status_run();
+         if (!ser_open) continue;
+         ser_receive(&in);
+         const uint32_t now=out_clock(); const bool lost=out_lost, fresh=ser_packets!=seen; uint8_t f[80]; int n=0; uint16_t ch[16]; const link_info_t l=ser_link;
+diff --git a/firmware/main/targets/esp32s3/usb_joystick.c b/firmware/main/targets/esp32s3/usb_joystick.c
+index 9ad673d..33e5b05 100644
+--- a/firmware/main/targets/esp32s3/usb_joystick.c
++++ b/firmware/main/targets/esp32s3/usb_joystick.c
+@@ -30,9 +30,11 @@ static const uint8_t hid_descriptor[] = {
+         HID_USAGE(HID_USAGE_DESKTOP_SLIDER), HID_USAGE(HID_USAGE_DESKTOP_SLIDER),
+         HID_LOGICAL_MIN(0), HID_LOGICAL_MAX_N(JOY_MAX, 2), HID_REPORT_SIZE(16), HID_REPORT_COUNT(JOY_AXES),
+         HID_INPUT(HID_DATA | HID_VARIABLE | HID_ABSOLUTE),
+-        HID_USAGE_PAGE(HID_USAGE_PAGE_BUTTON), HID_USAGE_MIN(1), HID_USAGE_MAX(8),
+-        HID_LOGICAL_MIN(0), HID_LOGICAL_MAX(1), HID_REPORT_SIZE(1), HID_REPORT_COUNT(8),
++        HID_USAGE_PAGE(HID_USAGE_PAGE_BUTTON), HID_USAGE_MIN(1), HID_USAGE_MAX(JOY_BUTTONS),
++        HID_LOGICAL_MIN(0), HID_LOGICAL_MAX(1), HID_REPORT_SIZE(1), HID_REPORT_COUNT(JOY_BUTTONS),
+         HID_INPUT(HID_DATA | HID_VARIABLE | HID_ABSOLUTE),
++        HID_REPORT_SIZE(4), HID_REPORT_COUNT(1),
++        HID_INPUT(HID_CONSTANT | HID_VARIABLE | HID_ABSOLUTE),
+     HID_COLLECTION_END,
+ };
+ // Espressif's vendor number and its number for TinyUSB devices with these two classes.
+@@ -54,7 +56,7 @@ const uint8_t *tud_descriptor_device_cb(void) { return (const uint8_t *)&device_
+ const uint8_t *tud_descriptor_configuration_cb(uint8_t index) { (void)index; return config_descriptor; }
+ const uint8_t *tud_hid_descriptor_report_cb(uint8_t instance) { (void)instance; return hid_descriptor; }
+ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t language) {
+-    static const char *const text[STR_COUNT] = {[STR_MAKER] = "ESP32-S3", [STR_PRODUCT] = "ELRS receiver", [STR_CDC] = "ELRS receiver serial port", [STR_HID] = "ELRS receiver joystick"};
++    static const char *const text[STR_COUNT] = {[STR_MAKER] = "SimLink", [STR_PRODUCT] = "SimLink ELRS Joystick", [STR_CDC] = "SimLink status", [STR_HID] = "SimLink joystick"};
+     static uint16_t out[1 + 32]; char serial[13]; int n = 0;
+     (void)language;
+     if (index == STR_LANGUAGE) out[++n] = 0x0409;
+@@ -118,9 +120,9 @@ void usb_joy_bootloader(void) {
+ }
+ 
+ bool usb_joy_wanted(void) {
+-    nvs_handle_t h; uint8_t v = 0;
++    nvs_handle_t h; uint8_t v = 1;                       // SimLink: joystick on by default, TXJOY 0 turns it off
+     if (nvs_open("elrs", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "joy", &v); nvs_close(h); }
+-    return v == 1;
++    return v != 0;
+ }
+ bool usb_joy_store(bool on) {
+     nvs_handle_t h; if (nvs_open("elrs", NVS_READWRITE, &h) != ESP_OK) return false;
+@@ -147,3 +149,12 @@ int usb_joy_write(const void *data, size_t size) {
+     if (!tud_ready()) return (int)size;                 // no host at all
+     const int n = (int)tud_cdc_write(data, size); tud_cdc_write_flush(); return n;
+ }
++// Status line for the local viewer: never waits for a reader. Keep a reserve so
++// a command reply can still go out while telemetry is being dropped.
++int usb_joy_notify(const void *data, size_t size) {
++    if (!usb_joy_on || !tud_ready() || !tud_cdc_connected()) return 0;
++    if (tud_cdc_write_available() < size + 128) return 0;
++    const int n = (int)tud_cdc_write(data, size);
++    tud_cdc_write_flush();
++    return n;
++}
+diff --git a/firmware/main/targets/esp32s3/usb_joystick.h b/firmware/main/targets/esp32s3/usb_joystick.h
+index b8d5671..fa1ae36 100644
+--- a/firmware/main/targets/esp32s3/usb_joystick.h
++++ b/firmware/main/targets/esp32s3/usb_joystick.h
+@@ -5,8 +5,11 @@
+ #include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
+-enum { JOY_AXES = 8, JOY_MAX = 2047 };
++enum { JOY_AXES = 8, JOY_BUTTONS = 4, JOY_MAX = 2047 };
++// SimLink layout (same as ChiplessLRS): 8 unsigned 16-bit axes 0..2047 and 4 buttons.
++// Channels 1..8 are X, Y, Z, Rx, Ry, Rz, Slider, Slider; channels 9..12 are buttons 1..4.
+ typedef struct __attribute__((packed)) { uint16_t axis[JOY_AXES]; uint8_t buttons; } joy_report_t;
++_Static_assert(sizeof(joy_report_t) == 17, "joystick report must be 17 bytes");
+ extern bool usb_joy_on;                                  // running; otherwise USB is the Serial/JTAG unit
+ bool usb_joy_wanted(void);                               // the stored setting
+ bool usb_joy_store(bool on);
+@@ -20,3 +23,6 @@ void usb_joy_bootloader(void);                           // restarts into the ch
+ int usb_joy_available(void);
+ int usb_joy_read(void *data, size_t size);
+ int usb_joy_write(const void *data, size_t size);
++// SimLink: one status line per second for the local viewer. Dropped when the
++// host is not reading, instead of waiting for a reader (replies still wait).
++int usb_joy_notify(const void *data, size_t size);
+diff --git a/tests/host_test.c b/tests/host_test.c
+index 7c71577..a466acc 100644
+--- a/tests/host_test.c
++++ b/tests/host_test.c
+@@ -209,11 +209,13 @@ static int print_frames(void) {
+ }
+ static void test_joystick(void) {
+     uint16_t ch[CHANNELS]; for (int k = 0; k < CHANNELS; k++) ch[k] = 992;
+-    ch[0] = 172; ch[1] = 1811; ch[2] = 1811; ch[3] = 0; ch[4] = 1792; ch[7] = 2047; ch[8] = 1792; ch[9] = 191; ch[13] = 1792; ch[15] = 1811;
++    ch[0] = 172; ch[1] = 1811; ch[2] = 1811; ch[3] = 0; ch[4] = 1811; ch[8] = 1792; ch[9] = 191; ch[10] = 1792; ch[11] = 1811; ch[13] = 1792;
+     joy_report_t r = joy_report(ch, false);
+-    check(sizeof r == 17 && r.axis[0] == 0 && r.axis[1] == JOY_MAX && r.axis[2] == JOY_MAX && r.axis[3] == 0 && r.axis[5] == 1024 && r.axis[7] == JOY_MAX && r.buttons == 0xA1, "USB joystick: axes, limits, buttons");
++    check(sizeof r == 17 && r.axis[0] == 0 && r.axis[1] == JOY_MAX && r.axis[2] == JOY_MAX && r.axis[3] == 0 && r.axis[4] == JOY_MAX && r.axis[7] == 1024 && r.buttons == 0x0D, "USB joystick: 8 axes, 4 buttons");
+     r = joy_report(ch, true);
+-    check(r.axis[0] == 1024 && r.axis[1] == 1024 && r.axis[2] == 0 && r.axis[3] == 1024 && r.axis[4] == 0 && r.axis[7] == JOY_MAX && r.buttons == 0x81, "USB joystick: link lost");
++    check(r.axis[0] == 1024 && r.axis[1] == 1024 && r.axis[2] == 0 && r.axis[3] == 1024 && r.axis[4] == 1024 && r.axis[7] == 1024 && r.buttons == 0, "USB joystick: link lost, all neutral");
++    uint8_t bytes[17]; memcpy(bytes, &r, sizeof bytes);
++    check(bytes[0] == 0x00 && bytes[1] == 0x04 && bytes[4] == 0x00 && bytes[5] == 0x00 && bytes[16] == 0x00, "USB joystick: wire order");
+ }
+ int main(int argc, char **argv) {
+     (void)argv; if (argc > 1) return print_frames();
+-- 
+2.54.0 (Apple Git-157)
+

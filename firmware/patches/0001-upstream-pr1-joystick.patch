@@ -1,0 +1,595 @@
+From d2a0a2e6d568e0f18e6b7327b4308dd984acf307 Mon Sep 17 00:00:00 2001
+From: kilrah <kilrah@kilrah.xyz>
+Date: Sun, 27 Dec 2026 11:51:45 +0100
+Subject: [PATCH 1/2] ESP32-S3: USB joystick next to the serial port (TXJOY 1)
+
+TXJOY 1 (stored, off as delivered) switches USB from the Serial/JTAG unit to
+the OTG unit with TinyUSB: a serial port with the same commands and a joystick
+with channels 1 to 8 as axes and 9 to 16 as buttons. When the link is lost,
+sticks go to the middle, throttle and arm down.
+
+TXBOOT, or opening and closing the port at 1200 baud, starts the boot loader
+for flashing. The Wi-Fi page does not open by itself while a computer is
+connected to the joystick, because it would take the joystick away.
+
+TinyUSB comes from the component manager, now enabled for the ESP32-S3.
+
+Tested with a real radio. Packets/s at 500 Hz, listening only, 10 s runs:
+499.7 to 499.9 without the joystick, 499.6 to 499.9 with it and the sticks
+still, 499.0 to 499.2 when a report is forced for every packet (test build).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .gitignore                                    |   2 +
+ CHANGELOG.md                                  |   6 +-
+ README.md                                     |  14 ++
+ firmware/CMakeLists.txt                       |   2 +-
+ firmware/main/CMakeLists.txt                  |   8 +
+ firmware/main/common/burst_serial.c           |  18 +++
+ firmware/main/idf_component.yml               |   6 +
+ firmware/main/targets/esp32/clean_cmd.h       |   1 +
+ firmware/main/targets/esp32/joystick_report.h |  16 ++
+ firmware/main/targets/esp32/serial_port.h     |  24 +++
+ firmware/main/targets/esp32s3/receiver.c      |  16 +-
+ firmware/main/targets/esp32s3/tusb_config.h   |  13 ++
+ firmware/main/targets/esp32s3/usb_joystick.c  | 149 ++++++++++++++++++
+ firmware/main/targets/esp32s3/usb_joystick.h  |  22 +++
+ tests/host_test.c                             |  11 +-
+ tools/ctl.py                                  |   2 +-
+ 16 files changed, 302 insertions(+), 8 deletions(-)
+ create mode 100644 firmware/main/idf_component.yml
+ create mode 100644 firmware/main/targets/esp32/joystick_report.h
+ create mode 100644 firmware/main/targets/esp32s3/tusb_config.h
+ create mode 100644 firmware/main/targets/esp32s3/usb_joystick.c
+ create mode 100644 firmware/main/targets/esp32s3/usb_joystick.h
+
+diff --git a/.gitignore b/.gitignore
+index e446429..a85457b 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -4,3 +4,5 @@ __pycache__/
+ sdkconfig
+ sdkconfig.old
+ *.txt.out
++managed_components/
++dependencies.lock
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 9be3122..33cac99 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -3,7 +3,11 @@
+ Versions are `v0.x.y`: experimental, anything may still change (y: a small fix). Each one is a [release](https://github.com/villimikko/esp32-s3-elrs-receiver/releases) with
+ its source. The chips have separate folders; a version says which of them it changes. Numbers were measured indoors on one board unless stated otherwise.
+ 
+-## v0.3.3 (29 December 2026): a wrong packet can no longer arm the ESP32-S3
++## Not released yet
++
++- **ESP32-S3: USB joystick.** `TXJOY 1` makes the board a joystick and a serial port at once, off as delivered. See the [README](README.md#usb-joystick-esp32-s3).
++
++# v0.3.3 (29 December 2026): a wrong packet can no longer arm the ESP32-S3
+ 
+ Only the ESP32-S3 changes. The fault is also in v0.3.2: **update the ESP32-S3 if you use its outputs or serial port.** Still an experiment, not for flight or vehicles.
+ 
+diff --git a/README.md b/README.md
+index 0a24783..83a0dcc 100644
+--- a/README.md
++++ b/README.md
+@@ -258,6 +258,20 @@ The same settings, servo outputs, team race and binding are in the radio's ELRS
+ If no transmitter is heard for 60 seconds after power-on (as ELRS does), the Wi-Fi page opens by itself (`TXSERWIFI seconds`, 0: never); not after a link has been there.
+ BOOT button: 1 to 4 s bind mode, longer: Wi-Fi page for the binding phrase and, with `partitions_ota.csv`, program updates. Not yet tried: a flight controller, real servos, a real bind packet, an update from a phone.
+ 
++### USB joystick (ESP32-S3)
++
++`TXJOY 1` makes the board appear as a **joystick and a serial port** at the same time, for example for a simulator. It is stored and restarts the board; `TXJOY 0` goes back to the serial port only
++(as delivered). The serial port takes the same commands as before, but the computer sees a new device, so it gets **another port name** (another COM number on Windows).
++
++- Channels 1 to 8 are the axes X, Y, Z, Rx, Ry, Rz and two sliders (0 to 2047), channels 9 to 16 the buttons 1 to 8.
++- When the link is lost: sticks to the middle, channel 3 (throttle) and channel 5 (arm) down, the others stay.
++- `TXJOY?` shows the state and the values.
++- **Flashing** with the joystick on: send `TXBOOT` (or open and close the port at 1200 baud). The board then waits in its boot loader under its usual port name; flash it there as always.
++  Holding BOOT while plugging in also works. `idf.py flash` cannot restart the board by itself through the joystick's port.
++- The Wi-Fi page always uses the usual port, so the joystick is gone while it is open. It does not open by itself while a computer is connected to the joystick; `SETUP` or the BOOT button still open it.
++
++The first build downloads [TinyUSB](https://github.com/hathach/tinyusb) (MIT) with ESP-IDF's component manager.
++
+ ## Safety and law
+ 
+ - **Transmitting (`TXON`) is your responsibility.** Raw IQ playback is outside the radio's documented operating modes;
+diff --git a/firmware/CMakeLists.txt b/firmware/CMakeLists.txt
+index 1b19d83..76e501e 100644
+--- a/firmware/CMakeLists.txt
++++ b/firmware/CMakeLists.txt
+@@ -12,7 +12,7 @@ if(ESP_SDR_STREAMING)
+         message(FATAL_ERROR "ESP_SDR_STREAMING requires ESP32-S31")
+     endif()
+     list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/main/targets/esp32s31/streaming")
+-else()
++elseif(IDF_TARGET AND NOT IDF_TARGET STREQUAL "esp32s3")   # the S3 gets TinyUSB from it (main/idf_component.yml)
+     set(ENV{IDF_COMPONENT_MANAGER} "0")
+ endif()
+ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+diff --git a/firmware/main/CMakeLists.txt b/firmware/main/CMakeLists.txt
+index d1e3b8c..d36b626 100644
+--- a/firmware/main/CMakeLists.txt
++++ b/firmware/main/CMakeLists.txt
+@@ -51,6 +51,9 @@ if(IDF_TARGET STREQUAL "esp32s3")
+     list(APPEND sources "${target_dir}/s3_fft_rnd.S" "${target_dir}/s3_unpack.S" "${target_dir}/s3_firdot.S" "${target_dir}/s3_blank.S" "${target_dir}/s3_fast_ddc.S" "${target_dir}/s3_fine.S")
+     # SPEC-mode FFT; pinned submodule, the component manager stays disabled.
+     list(APPEND dependencies esp-dsp app_update esp_app_format esp_bootloader_format)
++    list(APPEND sources "${target_dir}/usb_joystick.c")
++    list(APPEND target_includes "targets/esp32")
++    list(APPEND dependencies espressif__tinyusb)
+     list(APPEND fragments "${target_dir}/linker.lf")
+     list(APPEND probes SAMPLE_RATE_PROBE FILTER_REGISTER_PROBE S3_RF_PROBE)
+ elseif(IDF_TARGET STREQUAL "esp32c5" OR IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32c61")
+@@ -75,6 +78,11 @@ idf_component_register(SRCS "${receiver}" ${sources}
+     PRIV_INCLUDE_DIRS "common" ${target_includes} "diagnostics"
+     REQUIRES ${dependencies} esp_driver_gptimer)
+ 
++if(IDF_TARGET STREQUAL "esp32s3")   # TinyUSB reads our tusb_config.h
++    idf_component_get_property(tinyusb_lib espressif__tinyusb COMPONENT_LIB)
++    target_include_directories(${tinyusb_lib} PUBLIC "${CMAKE_CURRENT_LIST_DIR}/${target_dir}")
++endif()
++
+ # Regenerate at build time (not only CMake configure time). The embedded record
+ # is also the artifact exporter's source of revision and UTC build time.
+ idf_build_get_property(version_python PYTHON)
+diff --git a/firmware/main/common/burst_serial.c b/firmware/main/common/burst_serial.c
+index f4247fd..cd12eb5 100644
+--- a/firmware/main/common/burst_serial.c
++++ b/firmware/main/common/burst_serial.c
+@@ -18,6 +18,9 @@
+ #if CONFIG_IDF_TARGET_ESP32S2
+ #include "esp_private/usb_console.h"
+ #endif
++#if CONFIG_IDF_TARGET_ESP32S3
++#include "usb_joystick.h"
++#endif
+ 
+ #ifndef CONFIG_ESP_SDR_UART_BAUD
+ #define CONFIG_ESP_SDR_UART_BAUD 2000000
+@@ -114,6 +117,9 @@ static int read_port(burst_serial_port_t port, void *buffer, size_t size) {
+         return 0;
+ #endif
+     }
++#if CONFIG_IDF_TARGET_ESP32S3
++    if (usb_joy_on) return usb_joy_read(buffer, size);
++#endif
+ #if SOC_USB_SERIAL_JTAG_SUPPORTED
+     return usb_serial_jtag_ll_read_rxfifo(buffer, size > 64 ? 64 : size);
+ #elif CONFIG_IDF_TARGET_ESP32S2
+@@ -189,6 +195,10 @@ size_t burst_serial_try_send(const void *data, size_t size) {
+         int sent = 0;
+         if (active_port == BURST_SERIAL_UART) {
+             sent = uart_tx_chars(UART_NUM_0, (const char *)p + done, size - done > 128 ? 128 : size - done);
++#if CONFIG_IDF_TARGET_ESP32S3
++        } else if (usb_joy_on) {
++            sent = usb_joy_write(p + done, size - done);
++#endif
+         } else {
+ #if SOC_USB_SERIAL_JTAG_SUPPORTED
+             if (!usb_serial_jtag_ll_txfifo_writable()) break;
+@@ -215,6 +225,11 @@ bool IRAM_ATTR burst_serial_send(const void *data, size_t size) {
+             sent = uart_tx_chars(UART_NUM_0, (const char *)p, size > 128 ? 128 : size);
+             if (sent < 0) return false;
+             if (!sent) vTaskDelay(1);
++#if CONFIG_IDF_TARGET_ESP32S3
++        } else if (usb_joy_on) {
++            sent = usb_joy_write(p, size);
++            if (!sent) vTaskDelay(1);
++#endif
+         } else {
+ #if SOC_USB_SERIAL_JTAG_SUPPORTED
+             if (!usb_serial_jtag_ll_txfifo_writable()) continue;
+@@ -232,6 +247,9 @@ bool IRAM_ATTR burst_serial_send(const void *data, size_t size) {
+         p += sent;
+         size -= sent;
+     }
++#if CONFIG_IDF_TARGET_ESP32S3
++    if (usb_joy_on) return true; /* TinyUSB ends the transfer itself */
++#endif
+ #if SOC_USB_SERIAL_JTAG_SUPPORTED
+     if (active_port == BURST_SERIAL_USB && original && original % 64 == 0) {
+         while (!usb_serial_jtag_ll_txfifo_writable())
+diff --git a/firmware/main/idf_component.yml b/firmware/main/idf_component.yml
+new file mode 100644
+index 0000000..f6f8d6e
+--- /dev/null
++++ b/firmware/main/idf_component.yml
+@@ -0,0 +1,6 @@
++# Only the ESP32-S3's USB joystick (targets/esp32s3/usb_joystick.c) needs a component from outside.
++dependencies:
++  espressif/tinyusb:
++    version: "0.21.0~2"
++    rules:
++      - if: "target in [esp32s3]"
+diff --git a/firmware/main/targets/esp32/clean_cmd.h b/firmware/main/targets/esp32/clean_cmd.h
+index 9054108..c6aaa7a 100644
+--- a/firmware/main/targets/esp32/clean_cmd.h
++++ b/firmware/main/targets/esp32/clean_cmd.h
+@@ -37,6 +37,7 @@ static __attribute__((noinline)) void clean_poll(void) {
+     if ((!strncmp(l,"BIND",4) || !strcmp(l,"SETUP")) && elrs_setup_command(l)) return;   /* BIND <phrase> | BIND? | BIND - while the link runs */
+     if (!strncmp(l,"TXOUT",5) && out_command(l)) return;
+     if (!strncmp(l,"TXSER",5) && ser_command(l)) return;
++    if (joy_command(l)) return;
+     clean_tune_t t=tune;
+     t.gsel=0;
+     if (!strcmp(l,"TXOFF")) { tune.on=0; ELRS_REPLY("TXOK off\n"); return; }
+diff --git a/firmware/main/targets/esp32/joystick_report.h b/firmware/main/targets/esp32/joystick_report.h
+new file mode 100644
+index 0000000..e08182d
+--- /dev/null
++++ b/firmware/main/targets/esp32/joystick_report.h
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The USB joystick's report (usb_joystick.c): channels 1 to 8 as axes, 9 to 16 as buttons. Also builds on a PC (tests/).
++#pragma once
++#include "channels.h"
++#include "../esp32s3/usb_joystick.h"
++// Channels in CRSF units: 172 to 1811 becomes 0 to 2047, the middle (992) 1024. A button is pressed above the middle.
++// lost: no packets any more. Sticks to the middle, throttle (channel 3) down, channel 5 (arm) off and its copy, button 6, too; the others stay.
++static joy_report_t joy_report(const uint16_t ch[CHANNELS], bool lost) {
++    joy_report_t r = {0};
++    for (int k = 0; k < CHANNELS; k++) {
++        int v = ch[k]; if (lost && (k < 5 || k == 13)) v = k == 2 || k > 3 ? 172 : 992;
++        if (k >= JOY_AXES) { if (v > 1100) r.buttons |= (uint8_t)(1 << (k - JOY_AXES)); continue; }
++        v = scale_to(v, 172, 1811, 0, JOY_MAX); r.axis[k] = (uint16_t)(v < 0 ? 0 : v > JOY_MAX ? JOY_MAX : v);
++    }
++    return r;
++}
+diff --git a/firmware/main/targets/esp32/serial_port.h b/firmware/main/targets/esp32/serial_port.h
+index 5e093cd..4644abd 100644
+--- a/firmware/main/targets/esp32/serial_port.h
++++ b/firmware/main/targets/esp32/serial_port.h
+@@ -9,6 +9,7 @@
+ #include "outputs.h"
+ #include "receiver_menu.h"
+ #include "hott.h"
++#include "joystick_report.h"
+ enum { SER_CRSF, SER_CRSF_INV, SER_SBUS, SER_SBUS_INV, SER_SUMD, SER_DJI, SER_HOTT, SER_MAVLINK, SER_DISPLAYPORT, SER_GPS, SER_OFF=255 };       // numbers as in ELRS
+ #define SER_PORT UART_NUM_1
+ enum { SER_TX=43, SER_RX=44, MAV_BUF=1024, TLM_SLOTS=8 };
+@@ -141,9 +142,31 @@ static uint16_t wifi_after=60; static bool usb_used, wifi_test;       // wifi_af
+ static void ser_auto_wifi(uint32_t now) {
+     static bool heard, begun; static uint32_t from; if (!begun) { begun=true; from=now; }
+     if (out_seen || combo.rx.match_count) heard=true;
++    if (usb_joy_connected() && !wifi_test) { from=now; return; }       // a computer uses the joystick: the page would take it away
+     if (!wifi_after || bind_run || (!wifi_test && (heard || usb_used)) || now-from<wifi_after*1000u) return;
+     ELRS_REPLY("TXS no transmitter heard: Wi-Fi page\n"); elrs_set_setup_flag(1); vTaskDelay(pdMS_TO_TICKS(20)); esp_restart();
+ }
++// USB joystick (usb_joystick.c): with every packet, and once more when the link is lost. Nothing before the first packet.
++static void joy_run(void) {
++    static unsigned seen; static bool was_lost=true, waiting; const bool lost=out_lost; const unsigned now=ser_packets;
++    if (!usb_joy_on || !out_seen) return;
++    if (now!=seen || lost!=was_lost) { seen=now; was_lost=lost; waiting=true; }
++    if (!waiting && usb_joy_known()) return;
++    uint16_t ch[CHANNELS]; portENTER_CRITICAL(&dual.mux); memcpy(ch,chan,sizeof ch); portEXIT_CRITICAL(&dual.mux);
++    const joy_report_t r=joy_report(ch,lost); waiting=!usb_joy_send(&r);
++}
++// TXJOY 1/0: USB as serial port and joystick, or only the serial port; stored, restarts. TXJOY? | TXBOOT: to the boot loader, for flashing
++static bool joy_command(const char *l) {
++    int v; const bool on=sscanf(l,"TXJOY %d",&v)==1, boot=!strcmp(l,"TXBOOT");
++    if (!strcmp(l,"TXJOY?")) { char h[200]; usb_joy_text(h,sizeof h); ELRS_REPLY("%s",h); return true; }
++    if (!on && !boot) return false;
++    if (on && v!=0 && v!=1) { ELRS_REPLY("TXERR args\n"); return true; }
++    if (chan_armed && !out_lost) { ELRS_REPLY("TXERR armed\n"); return true; }        // a restart stops the outputs
++    if (on && !usb_joy_store(v)) { ELRS_REPLY("TXERR nvs\n"); return true; }
++    ELRS_REPLY(on ? "TXOK saved, restarting\n" : "TXOK boot loader\n"); vTaskDelay(pdMS_TO_TICKS(100));
++    if (boot) usb_joy_bootloader();
++    esp_restart();
++}
+ static void ser_run(void *arg) {
+     (void)arg; static crsf_stream_t in; unsigned seen=0; uint32_t t_rc=0, t_link=0; bool ever=false;
+     for (;;) {
+@@ -151,6 +174,7 @@ static void ser_run(void *arg) {
+         if (ser_again) { ser_again=false; ser_configure(); in.n=0; }
+         ser_uplink(); ser_button_led(out_clock()); ser_auto_wifi(out_clock());
+         if (bind_at && (int32_t)(out_clock()-bind_at)>=0) { ELRS_REPLY("TXS going to bind mode\n"); vTaskDelay(20); bind_start(); }
++        joy_run();
+         if (!ser_open) continue;
+         ser_receive(&in);
+         const uint32_t now=out_clock(); const bool lost=out_lost, fresh=ser_packets!=seen; uint8_t f[80]; int n=0; uint16_t ch[16]; const link_info_t l=ser_link;
+diff --git a/firmware/main/targets/esp32s3/receiver.c b/firmware/main/targets/esp32s3/receiver.c
+index 17530a0..a2c96fe 100644
+--- a/firmware/main/targets/esp32s3/receiver.c
++++ b/firmware/main/targets/esp32s3/receiver.c
+@@ -27,6 +27,7 @@
+ #include "rx_lo.h"
+ #include "esp_rom_sys.h"
+ #include "ring_capture.h"
++#include "usb_joystick.h"
+ /* The continuous spectrum and I/Q modes need all three banks and core 1 for themselves; the ELRS decoder uses both. They are not in this build:
+  * ring_capture.c and s3_core1.S would take 41 KB of DRAM, 4.6 KB of IRAM and 11 KB of heap. Only the bank addresses are used here. */
+ 
+@@ -277,8 +278,8 @@ static void elrs_replyf(const char *fmt, ...) {
+ #include "hal/usb_serial_jtag_ll.h"
+ #include "driver/usb_serial_jtag.h"
+ #include "esp_heap_caps_init.h"
+-/* after boot burst_serial reads the USB Serial/JTAG FIFO directly */
+-#define ELRS_SERIAL_PENDING() (usb_serial_jtag_ll_rxfifo_data_available() > 0)
++/* after boot burst_serial reads the USB Serial/JTAG FIFO directly, or TinyUSB's with TXJOY 1 */
++#define ELRS_SERIAL_PENDING() (usb_joy_on ? usb_joy_available() > 0 : usb_serial_jtag_ll_rxfifo_data_available() > 0)
+ /* setup mode runs before that, with the USB driver installed */
+ static inline bool elrs_s3_setup_pending(void) { uint8_t b; return usb_serial_jtag_read_bytes(&b, 1, 0) > 0; }
+ #define ELRS_SETUP_PENDING() elrs_s3_setup_pending()
+@@ -384,6 +385,7 @@ static bool ring_command(const char *line) {
+ #include "burst_commands.h"
+ 
+ static void handle_command(char *line) {
++    if (joy_command(line)) return;
+     if (combo_command(line)) return;
+     if (burst_version_command(line)) return;
+     if (burst_gpio_command(line)) return;
+@@ -456,6 +458,10 @@ void app_main(void) {
+     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
+     ESP_ERROR_CHECK(esp_event_loop_create_default());
+     (void)elrs_setup_check; if (elrs_take_setup_flag()) elrs_setup_run();       // Wi-Fi page (long press, SETUP, or from the radio): borrows the receiver's memory, restarts afterwards
++    if (usb_joy_wanted()) {        // the setup page keeps the Serial/JTAG unit
++        ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
++        usb_joy_start();
++    }
+     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+@@ -468,8 +474,10 @@ void app_main(void) {
+     ESP_ERROR_CHECK(esp_wifi_set_promiscuous(false));       // set up once with it; from here on nobody uses Wi-Fi packets, and handling them makes heat
+     esp_log_level_set("*", ESP_LOG_NONE);
+     /* USB may be unplugged when the host uses the UART bridge. */
+-    (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
+-    ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
++    if (!usb_joy_on) {
++        (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
++        ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
++    }
+     burst_serial_init();
+     elrs_lora_fft_init();
+     {
+diff --git a/firmware/main/targets/esp32s3/tusb_config.h b/firmware/main/targets/esp32s3/tusb_config.h
+new file mode 100644
+index 0000000..3e0323d
+--- /dev/null
++++ b/firmware/main/targets/esp32s3/tusb_config.h
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// TinyUSB: one serial port (CDC) and one joystick (HID).
++#pragma once
++#define CFG_TUD_ENABLED        1
++#define CFG_TUD_MAX_SPEED      OPT_MODE_FULL_SPEED
++#define CFG_TUSB_OS            OPT_OS_FREERTOS
++#define CFG_TUSB_DEBUG         0
++#define CFG_TUD_ENDPOINT0_SIZE 64
++#define CFG_TUD_CDC            1
++#define CFG_TUD_CDC_RX_BUFSIZE 256
++#define CFG_TUD_CDC_TX_BUFSIZE 1024
++#define CFG_TUD_HID            1
++#define CFG_TUD_HID_EP_BUFSIZE 32
+diff --git a/firmware/main/targets/esp32s3/usb_joystick.c b/firmware/main/targets/esp32s3/usb_joystick.c
+new file mode 100644
+index 0000000..9ad673d
+--- /dev/null
++++ b/firmware/main/targets/esp32s3/usb_joystick.c
+@@ -0,0 +1,149 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "usb_joystick.h"
++#include <stdio.h>
++#include <string.h>
++#include "esp_check.h"
++#include "esp_mac.h"
++#include "esp_private/usb_phy.h"
++#include "esp_rom_sys.h"
++#include "esp_system.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/task.h"
++#include "nvs.h"
++#include "soc/rtc_cntl_reg.h"
++#include "tusb.h"
++
++bool usb_joy_on;
++static joy_report_t last; static bool last_valid;
++static unsigned sent, busy;
++static TickType_t line_changed; static bool touch_checked = true;
++static TaskHandle_t task;
++
++enum { ITF_CDC, ITF_CDC_DATA, ITF_HID, ITF_COUNT };
++enum { EP_CDC_NOTIFY = 0x81, EP_CDC_OUT = 0x02, EP_CDC_IN = 0x82, EP_HID = 0x83 };
++enum { STR_LANGUAGE, STR_MAKER, STR_PRODUCT, STR_SERIAL, STR_CDC, STR_HID, STR_COUNT };
++
++static const uint8_t hid_descriptor[] = {
++    HID_USAGE_PAGE(HID_USAGE_PAGE_DESKTOP), HID_USAGE(HID_USAGE_DESKTOP_JOYSTICK), HID_COLLECTION(HID_COLLECTION_APPLICATION),
++        HID_USAGE(HID_USAGE_DESKTOP_X), HID_USAGE(HID_USAGE_DESKTOP_Y), HID_USAGE(HID_USAGE_DESKTOP_Z),
++        HID_USAGE(HID_USAGE_DESKTOP_RX), HID_USAGE(HID_USAGE_DESKTOP_RY), HID_USAGE(HID_USAGE_DESKTOP_RZ),
++        HID_USAGE(HID_USAGE_DESKTOP_SLIDER), HID_USAGE(HID_USAGE_DESKTOP_SLIDER),
++        HID_LOGICAL_MIN(0), HID_LOGICAL_MAX_N(JOY_MAX, 2), HID_REPORT_SIZE(16), HID_REPORT_COUNT(JOY_AXES),
++        HID_INPUT(HID_DATA | HID_VARIABLE | HID_ABSOLUTE),
++        HID_USAGE_PAGE(HID_USAGE_PAGE_BUTTON), HID_USAGE_MIN(1), HID_USAGE_MAX(8),
++        HID_LOGICAL_MIN(0), HID_LOGICAL_MAX(1), HID_REPORT_SIZE(1), HID_REPORT_COUNT(8),
++        HID_INPUT(HID_DATA | HID_VARIABLE | HID_ABSOLUTE),
++    HID_COLLECTION_END,
++};
++// Espressif's vendor number and its number for TinyUSB devices with these two classes.
++static const tusb_desc_device_t device_descriptor = {
++    .bLength = sizeof(tusb_desc_device_t), .bDescriptorType = TUSB_DESC_DEVICE, .bcdUSB = 0x0200,
++    .bDeviceClass = TUSB_CLASS_MISC, .bDeviceSubClass = MISC_SUBCLASS_COMMON, .bDeviceProtocol = MISC_PROTOCOL_IAD,
++    .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE, .idVendor = 0x303A, .idProduct = 0x4005, .bcdDevice = 0x0100,
++    .iManufacturer = STR_MAKER, .iProduct = STR_PRODUCT, .iSerialNumber = STR_SERIAL, .bNumConfigurations = 1,
++};
++enum { CONFIG_LENGTH = TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN + TUD_HID_DESC_LEN };
++static const uint8_t config_descriptor[] = {
++    TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CONFIG_LENGTH, 0, 500),
++    TUD_CDC_DESCRIPTOR(ITF_CDC, STR_CDC, EP_CDC_NOTIFY, 8, EP_CDC_OUT, EP_CDC_IN, 64),
++    TUD_HID_DESCRIPTOR(ITF_HID, STR_HID, HID_ITF_PROTOCOL_NONE, sizeof hid_descriptor, EP_HID, CFG_TUD_HID_EP_BUFSIZE, 1),
++};
++
++// Called by TinyUSB, all in its task.
++const uint8_t *tud_descriptor_device_cb(void) { return (const uint8_t *)&device_descriptor; }
++const uint8_t *tud_descriptor_configuration_cb(uint8_t index) { (void)index; return config_descriptor; }
++const uint8_t *tud_hid_descriptor_report_cb(uint8_t instance) { (void)instance; return hid_descriptor; }
++const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t language) {
++    static const char *const text[STR_COUNT] = {[STR_MAKER] = "ESP32-S3", [STR_PRODUCT] = "ELRS receiver", [STR_CDC] = "ELRS receiver serial port", [STR_HID] = "ELRS receiver joystick"};
++    static uint16_t out[1 + 32]; char serial[13]; int n = 0;
++    (void)language;
++    if (index == STR_LANGUAGE) out[++n] = 0x0409;
++    else {
++        if (index >= STR_COUNT) return NULL;
++        const char *s = text[index];
++        if (index == STR_SERIAL) {
++            uint8_t m[6] = {0}; esp_efuse_mac_get_default(m);
++            snprintf(serial, sizeof serial, "%02X%02X%02X%02X%02X%02X", m[0], m[1], m[2], m[3], m[4], m[5]); s = serial;
++        }
++        while (n < 32 && s[n]) { out[n + 1] = (uint8_t)s[n]; n++; }
++    }
++    out[0] = (uint16_t)(TUSB_DESC_STRING << 8 | (2 * n + 2));
++    return out;
++}
++uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t id, hid_report_type_t type, uint8_t *data, uint16_t size) {
++    (void)instance; (void)id;
++    if (type != HID_REPORT_TYPE_INPUT || !last_valid || size < sizeof last) return 0;
++    memcpy(data, &last, sizeof last); return sizeof last;
++}
++void tud_hid_set_report_cb(uint8_t instance, uint8_t id, hid_report_type_t type, const uint8_t *data, uint16_t size) {
++    (void)instance; (void)id; (void)type; (void)data; (void)size;
++}
++void tud_mount_cb(void) { last_valid = false; }          // a new host knows nothing yet
++// Port opened with 1200 baud and closed again: the usual sign for "go to the boot loader". Windows sets the speed of the last use for a moment
++// whenever a program opens the port, so it counts only if the port is still closed and at 1200 baud after 0.3 s.
++void tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts) { (void)itf; (void)dtr; (void)rts; line_changed = xTaskGetTickCount(); touch_checked = false; }
++void tud_cdc_line_coding_cb(uint8_t itf, const cdc_line_coding_t *c) { (void)itf; (void)c; line_changed = xTaskGetTickCount(); touch_checked = false; }
++static void touch_check(void) {
++    if (touch_checked || xTaskGetTickCount() - line_changed < pdMS_TO_TICKS(300)) return;
++    touch_checked = true; cdc_line_coding_t c; tud_cdc_get_line_coding(&c);
++    if (c.bit_rate == 1200 && !(tud_cdc_get_line_state() & 1)) usb_joy_bootloader();
++}
++
++static void usb_task(void *arg) {
++    const TaskHandle_t starter = arg;
++    // Started here, so that its interrupt also runs on this core: core 0 must record on time.
++    const tusb_rhport_init_t init = {.role = TUSB_ROLE_DEVICE, .speed = TUSB_SPEED_FULL};
++    ESP_ERROR_CHECK(tusb_init(0, &init) ? ESP_OK : ESP_FAIL);
++    xTaskNotifyGive(starter);
++    for (;;) { tud_task_ext(20, false); touch_check(); }
++}
++// Before every restart: tell the host that this device is gone, and give the pins back to the Serial/JTAG unit.
++static void usb_stop(void) {
++    tud_disconnect(); esp_rom_delay_us(20000);
++    CLEAR_PERI_REG_MASK(RTC_CNTL_USB_CONF_REG, RTC_CNTL_SW_HW_USB_PHY_SEL | RTC_CNTL_SW_USB_PHY_SEL);
++}
++void usb_joy_start(void) {
++    static usb_phy_handle_t phy;
++    const usb_phy_config_t c = {.controller = USB_PHY_CTRL_OTG, .target = USB_PHY_TARGET_INT, .otg_mode = USB_OTG_MODE_DEVICE, .otg_speed = USB_PHY_SPEED_FULL};
++    ESP_ERROR_CHECK(usb_new_phy(&c, &phy));
++    // Above the decoder (5), which can compute for milliseconds; a transfer takes microseconds.
++    ESP_ERROR_CHECK(xTaskCreatePinnedToCore(usb_task, "usb", 3072, xTaskGetCurrentTaskHandle(), 6, &task, 1) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
++    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
++    ESP_ERROR_CHECK(esp_register_shutdown_handler(usb_stop));
++    usb_joy_on = true;
++}
++void usb_joy_bootloader(void) {
++    REG_SET_BIT(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
++    esp_restart();
++}
++
++bool usb_joy_wanted(void) {
++    nvs_handle_t h; uint8_t v = 0;
++    if (nvs_open("elrs", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "joy", &v); nvs_close(h); }
++    return v == 1;
++}
++bool usb_joy_store(bool on) {
++    nvs_handle_t h; if (nvs_open("elrs", NVS_READWRITE, &h) != ESP_OK) return false;
++    const bool ok = nvs_set_u8(h, "joy", on) == ESP_OK && nvs_commit(h) == ESP_OK; nvs_close(h); return ok;
++}
++bool usb_joy_send(const joy_report_t *r) {
++    if (last_valid && !memcmp(r, &last, sizeof last)) return true;
++    if (!tud_hid_ready()) { busy++; return false; }
++    if (!tud_hid_report(0, r, sizeof *r)) return false;
++    last = *r; last_valid = true; sent++; return true;
++}
++bool usb_joy_known(void) { return last_valid; }
++bool usb_joy_connected(void) { return usb_joy_on && tud_mounted(); }
++int usb_joy_text(char *h, size_t size) {
++    int n = snprintf(h, size, "TXS joystick on=%d connected=%d sent=%u busy=%u stack=%u axes", (int)usb_joy_on, (int)(usb_joy_on && tud_ready()), sent, busy, task ? (unsigned)uxTaskGetStackHighWaterMark(task) : 0);
++    for (int k = 0; k < JOY_AXES; k++) n += snprintf(h + n, size - (size_t)n, " %u", last.axis[k]);
++    return n + snprintf(h + n, size - (size_t)n, " buttons=%02x\n", last.buttons);
++}
++
++int usb_joy_available(void) { return (int)tud_cdc_available(); }
++int usb_joy_read(void *data, size_t size) { return tud_cdc_available() ? (int)tud_cdc_read(data, size) : 0; }
++// If no program has the port open, old text is dropped for new, so nothing waits for a reader.
++int usb_joy_write(const void *data, size_t size) {
++    if (!tud_ready()) return (int)size;                 // no host at all
++    const int n = (int)tud_cdc_write(data, size); tud_cdc_write_flush(); return n;
++}
+diff --git a/firmware/main/targets/esp32s3/usb_joystick.h b/firmware/main/targets/esp32s3/usb_joystick.h
+new file mode 100644
+index 0000000..b8d5671
+--- /dev/null
++++ b/firmware/main/targets/esp32s3/usb_joystick.h
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// USB as a serial port and a joystick at once (TXJOY 1). The chip's built-in USB Serial/JTAG unit can only be a serial port, so this uses the other USB unit
++// (OTG) with TinyUSB. Both share the same two pins: only one of them is connected at a time.
++#pragma once
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++enum { JOY_AXES = 8, JOY_MAX = 2047 };
++typedef struct __attribute__((packed)) { uint16_t axis[JOY_AXES]; uint8_t buttons; } joy_report_t;
++extern bool usb_joy_on;                                  // running; otherwise USB is the Serial/JTAG unit
++bool usb_joy_wanted(void);                               // the stored setting
++bool usb_joy_store(bool on);
++void usb_joy_start(void);
++bool usb_joy_send(const joy_report_t *r);                // false: try again later. The same values are not sent twice
++bool usb_joy_known(void);                                // the host has the last values (not after it was connected anew)
++bool usb_joy_connected(void);                            // running, and a computer has set it up (also while that sleeps)
++int usb_joy_text(char *h, size_t size);
++void usb_joy_bootloader(void);                           // restarts into the chip's own loader, for flashing
++// The serial port. None of these wait.
++int usb_joy_available(void);
++int usb_joy_read(void *data, size_t size);
++int usb_joy_write(const void *data, size_t size);
+diff --git a/tests/host_test.c b/tests/host_test.c
+index 1a73566..7c71577 100644
+--- a/tests/host_test.c
++++ b/tests/host_test.c
+@@ -7,6 +7,7 @@
+ #include "elrs_wave.h"
+ #include "crsf_frame.h"
+ #include "serial_frames.h"
++#include "joystick_report.h"
+ #include "receiver_menu.h"
+ #include "hott.h"
+ static void data_next(void) { data_demo(); }
+@@ -206,9 +207,17 @@ static int print_frames(void) {
+     f[0] = (uint8_t)seen; print_frame("hottn", f, 1);
+     print_frame("mavradio", f, mavlink_radio(&seq, 255, &l, 80, f)); return 0;
+ }
++static void test_joystick(void) {
++    uint16_t ch[CHANNELS]; for (int k = 0; k < CHANNELS; k++) ch[k] = 992;
++    ch[0] = 172; ch[1] = 1811; ch[2] = 1811; ch[3] = 0; ch[4] = 1792; ch[7] = 2047; ch[8] = 1792; ch[9] = 191; ch[13] = 1792; ch[15] = 1811;
++    joy_report_t r = joy_report(ch, false);
++    check(sizeof r == 17 && r.axis[0] == 0 && r.axis[1] == JOY_MAX && r.axis[2] == JOY_MAX && r.axis[3] == 0 && r.axis[5] == 1024 && r.axis[7] == JOY_MAX && r.buttons == 0xA1, "USB joystick: axes, limits, buttons");
++    r = joy_report(ch, true);
++    check(r.axis[0] == 1024 && r.axis[1] == 1024 && r.axis[2] == 0 && r.axis[3] == 1024 && r.axis[4] == 0 && r.axis[7] == JOY_MAX && r.buttons == 0x81, "USB joystick: link lost");
++}
+ int main(int argc, char **argv) {
+     (void)argv; if (argc > 1) return print_frames();
+     srand(3); wave_turn(table, 32, 0, 0, 0, 0, false);
+-    test_telemetry(); test_checksum(); test_channels(); test_serial(); test_full(); test_lora(true); test_lora(false); test_flrc();
++    test_telemetry(); test_checksum(); test_channels(); test_serial(); test_full(); test_lora(true); test_lora(false); test_flrc(); test_joystick();
+     printf(failed ? "%d FAILED\n" : "all passed\n", failed); return failed != 0;
+ }
+diff --git a/tools/ctl.py b/tools/ctl.py
+index af09a04..c3c96a8 100644
+--- a/tools/ctl.py
++++ b/tools/ctl.py
+@@ -3,7 +3,7 @@
+ import glob, re, serial, sys, time
+ def open_s3():
+     s = serial.Serial(port=None, baudrate=115200, timeout=.2); s.dtr = True; s.rts = True   # any other order resets the S3
+-    s.port = glob.glob("/dev/serial/by-id/*Espressif_USB_JTAG*")[0]; s.open(); return s
++    s.port = (glob.glob("/dev/serial/by-id/*Espressif_USB_JTAG*")+glob.glob("/dev/serial/by-id/*ELRS_receiver*"))[0]; s.open(); return s
+ def ask(s, c, wait=3):
+     s.reset_input_buffer(); s.write((c+"\n").encode()); b = b""; t = time.time()
+     while time.time()-t < wait:
+-- 
+2.54.0 (Apple Git-157)
+

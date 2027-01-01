@@ -2,80 +2,78 @@
 
 A USB joystick for **WebFPV and Liftoff** on a standard **Seeed Studio XIAO ESP32-S3**. The goal is to use your own HelloRadio V12 Max (ExpressLRS 4.x, 2.4 GHz) as a wireless simulator controller, with one USB cable between the XIAO and the computer.
 
-**What works in software:** both firmware targets expose the same joystick layout, and the ESP-IDF component accepts timestamped complete or partial channel updates from C or C++. Each channel has independent freshness tracking. The included examples generate their input from the BOOT button. **Neither build receives ELRS yet.** They do not start a Wi-Fi connection, Bluetooth, a transmitter, a web server or physical control outputs. Do not flash either build to your radio.
+**Status:** the receiver firmware (see [`firmware/`](firmware/)) is an upstream base
+[villimikko/esp32-s3-elrs-receiver v0.3.3](https://github.com/villimikko/esp32-s3-elrs-receiver/tree/a87959fc850a3b4f59d02d749c8057e003fb1e21)
+plus the two local patches in [`firmware/patches/`](firmware/patches/) — no fork, the base is pins-able and the patches are applied on top. It has not been run on the radio yet; the old USB-only bench (`SimLinkHID/`, `native/`) is still in this repo.
 
-| Try this | What you need | What it tells you |
-| --- | --- | --- |
-| [Offline A/B page](test-AB.html) with your existing gamepad | Computer and controller | Browser input mapping, axis/button coverage, and camera-measured switch-to-screen latency |
-| [USB bench sketch](SimLinkHID/SimLinkHID.ino) | XIAO ESP32-S3, USB-C data cable | Four independent axes, four buttons and neutral behavior in your simulator |
-| [Native ESP-IDF bench](native/) | Same S3 and USB cable | The production-style channel input and USB output in one program, still with synthetic input |
-| [Direct radio integration](docs/receiver-integration.md) | Not a flashable target | What the upstream prototype demonstrates, what is missing and how to verify it |
+**Never upload to a transmitter or aircraft.** Simulator output only: one input-only HID joystick, no keyboard, mouse or serial console.
 
-## First USB test
+## Firmware (receiver)
 
-1. Save any existing firmware/settings you need before flashing. Open the **entire** `SimLinkHID` sketch folder in Arduino IDE; keep its headers alongside the sketch. Install Espressif's **esp32 3.3.13** board package. Select **XIAO_ESP32S3**, **USB Mode → USB-OTG (TinyUSB)**, **USB CDC On Boot → Disabled**.
-2. Connect the XIAO with a data-capable USB-C cable and upload the sketch. It should enumerate as a joystick rather than a serial port. To return to the ROM downloader, hold **BOOT**, press and release **RESET**, then release **BOOT**. Select the new port. Do not hold BOOT during reset for the joystick test.
-3. Open `test-AB.html` in a Chromium-based browser. If a local file does not expose the Gamepad API, run `python3 -m http.server 8000 --bind 127.0.0.1` from the repository root and visit <http://127.0.0.1:8000/test-AB.html>. Focus the page and press a controller button. Select the right controller if several are connected.
-4. Hold **BOOT after startup**. X, Y, Z and Rz sweep in turn, two seconds per axis; the corresponding button lights. Release the button: X/Y/Rz should center, Z should return to minimum and all buttons should release.
-5. Check the same mapping in WebFPV or Liftoff. If the browser sees the joystick but the game does not, check the selected input device, manual mapping and Steam Input. Do not calibrate your actual radio against the synthetic sweep.
+Base: `villimikko/esp32-s3-elrs-receiver` at `a87959f` (v0.3.3). Two patches on top:
 
-CLI equivalent for the Arduino build:
+| Patch | What it does |
+| --- | --- |
+| [`0001-upstream-pr1-joystick.patch`](firmware/patches/0001-upstream-pr1-joystick.patch) | Upstream PR #1 by kilrah: USB-OTG Composite (TinyUSB): CDC serial port with the same commands + HID joystick. `TXJOY 1` switches USB from Serial/JTAG to OTG. `TXBOOT` or opening the port at 1200 baud enters the bootloader. |
+| [`0002-simlink-joystick-thermal.patch`](firmware/patches/0002-simlink-joystick-thermal.patch) | SimLink layout and thermal guard: 8 axes + 4 buttons (EdgeTX/ChiplessLRS layout: CH1..8 -> X, Y, Z, Rx, Ry, Rz, Slider, Slider; CH9..12 -> buttons 1..4), link lost = sticks mid, throttle and buttons low; joystick on by default (`TXJOY 0` off); `TXREBOOT` command; die temperature read once per second, warn from 60 °C, hard cut at 75 °C (neutral joystick + stop receive loop, latched until reset); one status line per second on CDC. |
+
+### Build
 
 ```sh
-arduino-cli compile -b esp32:esp32:XIAO_ESP32S3:USBMode=default,CDCOnBoot=cdc SimLinkHID
+source ~/Projects/.simlink-idf/esp-idf/export.sh
+git clone -b v0.3.3 https://github.com/villimikko/esp32-s3-elrs-receiver.git receiver-fw
+cd receiver-fw
+git apply ../patches/0001-upstream-pr1-joystick.patch ../patches/0002-simlink-joystick-thermal.patch
+idf.py -C firmware -B ../build-joy -DIDF_TARGET=esp32s3 build
 ```
 
-## Set your ELRS binding phrase in the browser
+Host tests: `sh tests/run.sh` in the clone (after both patches: all pass).
 
-The planned receive-only simulator target will require your **ExpressLRS binding phrase**, not a Wi-Fi password.
+### First flash (XIAO, standard, no camera)
 
-1. On macOS, double-click **SimLink Setup.app** in the project folder (keep the app in the checkout). It is a small unsigned local launcher that opens the setup page in your default browser. Alternatively, start the same browser portal with `python3 tools/elrs_portal.py` on macOS/Linux.
-2. Enter the existing phrase from your own transmitter into the two masked fields and select **Save locally**. Both fields clear on submission. If they do not match, try again. No terminal input is required.
-3. The portal closes itself after save or cancel, or after ten minutes if left open. It listens only on the current computer’s `127.0.0.1` address; internet access and an ESP32 board are not required.
-
-The portal preserves your exact phrase and writes a private plaintext file outside the Git checkout (`~/.config/simlink/elrs-binding.json`, owner-only permissions). It does not display the saved value, use browser storage or place the phrase in a URL. Decline any browser password-manager offer to save it. Do not send the phrase in chat, add it to Git or pass it as a command-line argument.
-
-**This is a computer-hosted setup portal, not an ESP32 Wi-Fi access point or working RF pairing.** The current USB-only firmware does not read the file, pair with a radio, or transmit/receive ELRS. The direct receiver remains experimental and unimplemented. See [binding configuration details](docs/receiver-integration.md#local-elrs-binding-configuration).
-
-The hidden-prompt CLI (`python3 tools/elrs_config.py set` / `check`) remains an optional fallback.
-
-## Native USB output
-
-The [native project](native/) is a separate **ESP-IDF** target, not an Arduino sketch and not an RF receiver. It exposes one input-only HID joystick; the BOOT fixture calls the same C API that a paired receiver would call. No keyboard, mouse, serial console, servo, or motor interface is exposed by this target.
-
-With the ESP-IDF environment active (reference revision [25fe69f9](https://github.com/espressif/esp-idf/commit/25fe69f946311abdaf9ad56591f25fedbc20ac98)):
+Backup first (8 MB, esptool v5.7.0 from the IDF venv):
 
 ```sh
-cd native
-idf.py set-target esp32s3
-idf.py build
+idf.py -p /dev/cu.usbmodemXXXX flash
+# or the flash line idf.py prints, esptool version in ~/Projects/.simlink-idf/tools/python_env/idf6.2_py3.12_env/bin/python
 ```
 
-To test **only on the XIAO** when ready, run `idf.py -p <your-board-port> flash`. The output is USB HID, so a serial monitor is not part of this test. No ELF or binary is committed.
+Hold BOOT, tap RESET, release BOOT to enter the ROM downloader. After flashing the board enumerates as one USB device with two interfaces: a joystick (8 axes, 4 buttons, 0..2047) and a CDC serial port named `SimLink status`.
 
-Both targets use report ID 3, four signed 16-bit axes and four button bits. CRSF channel order is AETR: CH1–4 → X/Y/Z/Rz, CH5–8 → buttons 1–4. Axis inputs 172/992/1811 map to −32767/0/+32767; a button activates above 1300. All four axes must have fresh observations; buttons expire independently. After a primary-input gap, the device cannot revive cached switch state. See [the input contract and limits](docs/receiver-integration.md).
+### Status line and temperature
 
-## Compare two controllers, not two labels
+Once per second on the CDC port (never blocks the joystick; dropped when the host is not reading):
 
-The browser tool does not measure radio latency on its own. Use a phone to record a physical switch **and the screen** at the same height in the shot. Use the same switch, threshold, display, refresh rate and camera position; collect 30–50 trials per setup in alternating blocks. Enter frame differences for each group. The page reports median and nearest-rank P95; 240 fps resolves a single camera frame to about 4.17 ms. Browser polling and display scanout are part of the measurement.
+```
+TEMP_C 48 ELAPSED_S 123.4 TEMP_STATE OK TEMP_MAX_C 51 LQ 100 RSSI -42 RATE 3 CUT 0
+```
 
-Today you can compare **the radio’s own USB cable vs Bluetooth**. The A/B labels are editable; the input coverage check shows how many axes reached both endpoints and buttons reached pressed/released states since reset. Coverage is browser-observed and is not a calibration or latency measurement. The BOOT demo proves the XIAO mapping, **not ELRS latency**: don't compare BOOT timing against a radio switch and label the result ELRS. For a future matched ELRS test, use one of the primary four axes rather than a differently scheduled auxiliary channel. Repeat the test in the actual game before drawing conclusions.
+- `TEMP_C`: die temperature, °C (internal sensor, not surface).
+- `TEMP_STATE`: `OK` below 60 °C, `WARN` from 60 °C, `CUT` from 75 °C.
+- `CUT 1`: the joystick is neutral and the receiver loop stopped; reset the board to recover.
+- `LQ`, `RSSI`, `RATE`: link quality [%], signal [dBm], rate code.
+
+Viewer: `python3 tools/temperature_viewer.py --serial /dev/cu.usbmodemXXXX` (local loopback page, pyserial).
+
+Commands (same over CDC as over Serial/JTAG): `BIND <phrase>`, `BIND?`, `TXJOY 1|0`, `TXJOY?`, `TXBOOT`, `TXREBOOT`, `TXS`, `TXQUIT`.
+
+Binding phrase: enter it in the local portal (`python3 tools/elrs_portal.py`), it is stored outside Git in `~/.config/simlink/elrs-binding.json`. Do not paste the phrase into chat, Git or command lines.
+
+## Old USB-only bench
+
+The Arduino sketch (`SimLinkHID/`) and the ESP-IDF native bench (`native/`) still work as the original BOOT-driven joystick tests (4 signed axes, 4 buttons, report ID 3). They do not receive ELRS. See [`docs/receiver-integration.md`](docs/receiver-integration.md) for the channel/HID contract of that bench, and `test-AB.html` for the offline browser A/B page.
 
 ## Tests
 
 ```sh
-tests/run-host.sh              # C/C++17: mapping, partial replay, HID callbacks, USB guards
-python3 tests/test_browser.py  # headless Chromium; set CHROMIUM if needed
-python3 tests/test_native_symbols.py  # test the ELF checker
-python3 tests/test_elrs_config.py  # synthetic local configuration tests
-python3 tests/test_elrs_portal.py  # real loopback HTTP security and persistence tests
-node tests/test_portal_browser.mjs  # actual Chromium portal interaction (Node.js 22+)
-# After the native build, with the ESP-IDF environment active:
-python3 tests/check_native_elf.py native/build/simlink_usb_bench.elf
+sh tests/run-host.sh              # C/C++17: mapping, partial replay, HID callbacks, USB guards
+python3 tests/test_axes.cpp ...   # (included in run-host.sh)
+python3 tests/test_browser.py     # headless Chromium; set CHROMIUM if needed
+python3 tests/test_native_symbols.py
+python3 tests/test_elrs_config.py
+python3 tests/test_elrs_portal.py
+node tests/test_portal_browser.mjs
+python3 tests/test_temperature_viewer.py
 ```
 
-Both the Arduino sketch (core 3.3.13) and the native USB bench (ESP-IDF 6.2 at the revision above) have been cross-compiled for ESP32-S3. The host suite covers mapping, partial observations, loss/recovery, BOOT fixture, HID descriptor, 10,000 synthetic C-ABI updates, real HID callbacks and poll loop against an emulated USB controller, and rejected USB configurations. The Chromium page test covers live inputs, coverage/reset, device changes and A/B statistics with synthetic gamepad data.
-
-The ELF checker looks for expected HID entry points and known excluded linked APIs (networking, USB serial/composite functions, OTA updates and physical outputs). It is a regression check, not a proof of absent arbitrary peripheral access.
-
-Host tests and firmware compilation are not evidence of physical USB enumeration, radio reception, simulator compatibility or end-to-end latency on this board. No dedicated ELRS receiver, second board or soldering is needed for either USB-only bench.
+The `.gitignore` in the repo was written by Dot and kept: it already excludes `.DS_Store`, builds and the local binding file.

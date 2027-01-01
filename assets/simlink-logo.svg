@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="180" viewBox="0 0 520 180" role="img" aria-labelledby="title desc">
+  <title id="title">SimLink</title>
+  <desc id="desc">A signal link joining two controller gimbals, with the SimLink wordmark.</desc>
+  <rect x="3" y="3" width="514" height="174" rx="25" fill="#111c2c" stroke="#233249" stroke-width="2"/>
+  <g transform="translate(34 22)">
+    <rect width="136" height="136" rx="29" fill="#17283d" stroke="#344861" stroke-width="2"/>
+    <path d="M50 39h35a24 24 0 0 1 0 48H51" fill="none" stroke="#65e6cf" stroke-width="10" stroke-linecap="round"/>
+    <path d="M86 97H51a24 24 0 0 1 0-48h16" fill="none" stroke="#83a9ff" stroke-width="10" stroke-linecap="round"/>
+    <circle cx="43" cy="39" r="14" fill="#17283d" stroke="#65e6cf" stroke-width="7"/>
+    <circle cx="93" cy="97" r="14" fill="#17283d" stroke="#83a9ff" stroke-width="7"/>
+    <circle cx="43" cy="39" r="4" fill="#65e6cf"/>
+    <circle cx="93" cy="97" r="4" fill="#83a9ff"/>
+    <path d="M68 13v13M123 68h-13M68 123v-13M13 68h13" stroke="#344861" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <text x="198" y="100" font-family="Inter, -apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="73" font-weight="750" letter-spacing="-3" fill="#f2f5fb">Sim<tspan fill="#65e6cf">Link</tspan></text>
+  <text x="204" y="137" font-family="Inter, -apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="18" font-weight="600" letter-spacing="3" fill="#a7b5ca">RADIO TO SIMULATOR</text>
+</svg>

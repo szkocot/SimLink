@@ -1,4 +1,4 @@
-#include "SimLinkHID/axes.h"
+#include "../SimLinkHID/axes.h"
 #include <cassert>
 int main(){
   assert(scaleAxis(0)==-32767 && scaleAxis(172)==-32767);

@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for source in test.cpp tests/test_input.cpp tests/test_partial.cpp tests/test_demo.cpp tests/test_layout.cpp; do
+for source in tests/test_axes.cpp tests/test_input.cpp tests/test_partial.cpp tests/test_demo.cpp tests/test_layout.cpp; do
   "${CXX:-c++}" -std=c++17 -Wall -Wextra -Wpedantic -Werror "$source" -o "$tmp/test"
   "$tmp/test"
 done
