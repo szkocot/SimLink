@@ -19,7 +19,7 @@ def parse_reading(line):
     if not m:
         return None
     c, elapsed=map(float, m.groups()[:2])
-    if not math.isfinite(c) or not math.isfinite(elapsed) or not -10 <= c <= 80:
+    if not math.isfinite(c) or not math.isfinite(elapsed) or not -40 <= c <= 125:
         return None
     return c,elapsed
 

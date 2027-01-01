@@ -9,9 +9,13 @@ class Reading(unittest.TestCase):
         self.assertEqual(parse_reading(b'TEMP_C 31.25 ELAPSED_S 2.0\r\n'), (31.25,2.0))
         self.assertEqual(parse_reading(b'TEMP_C -10.0 ELAPSED_S 0.0'), (-10.0,0.0))
     def test_invalid(self):
-        for line in (b'TEMP_ERROR bad',b'TEMP_C nan ELAPSED_S 1',b'TEMP_C 81.0 ELAPSED_S 1',
+        for line in (b'TEMP_ERROR bad',b'TEMP_C nan ELAPSED_S 1',b'TEMP_C 126.0 ELAPSED_S 1',
                      b'TEMP_C 31.2 ELAPSED_S -1',b'TEMP_C 0 ELAPSED_S 0 trailing',b'\xff'):
             self.assertIsNone(parse_reading(line),line)
+
+    def test_above_80_is_kept(self):
+        # The receiver reports the die sensor up to the 75 C cut; a viewer capped at 80 C would freeze near it.
+        self.assertEqual(parse_reading(b'TEMP_C 82.5 ELAPSED_S 10.0\n'), (82.5, 10.0))
 
     def test_device_error(self):
         self.assertEqual(parse_error(b"TEMP_ERROR invalid -1\n"), "Sensor error: invalid (-1)")
