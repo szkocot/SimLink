@@ -66,8 +66,7 @@ The Arduino sketch (`SimLinkHID/`) and the ESP-IDF native bench (`native/`) stil
 ## Tests
 
 ```sh
-sh tests/run-host.sh              # C/C++17: mapping, partial replay, HID callbacks, USB guards
-python3 tests/test_axes.cpp ...   # (included in run-host.sh)
+sh tests/run-host.sh              # C/C++17: axes, mapping, partial replay, HID callbacks, USB guards
 python3 tests/test_browser.py     # headless Chromium; set CHROMIUM if needed
 python3 tests/test_native_symbols.py
 python3 tests/test_elrs_config.py
