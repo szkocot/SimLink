@@ -1,7 +1,7 @@
 From d2a0a2e6d568e0f18e6b7327b4308dd984acf307 Mon Sep 17 00:00:00 2001
 From: kilrah <kilrah@kilrah.xyz>
 Date: Sun, 27 Dec 2026 11:51:45 +0100
-Subject: [PATCH 1/2] ESP32-S3: USB joystick next to the serial port (TXJOY 1)
+Subject: [PATCH 1/3] ESP32-S3: USB joystick next to the serial port (TXJOY 1)
 
 TXJOY 1 (stored, off as delivered) switches USB from the Serial/JTAG unit to
 the OTG unit with TinyUSB: a serial port with the same commands and a joystick

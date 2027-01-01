@@ -1,7 +1,7 @@
 From 12ebe35c4d4435cbc918f445cd46cf9671b1d5d1 Mon Sep 17 00:00:00 2001
 From: Szymon Kocot <478549+szkocot@users.noreply.github.com>
 Date: Fri, 1 Jan 2027 05:44:58 +0100
-Subject: [PATCH 2/2] SimLink: 8 axes + 4 buttons, joystick on by default, 1 s
+Subject: [PATCH 2/3] SimLink: 8 axes + 4 buttons, joystick on by default, 1 s
  status line with temperature guard
 
 Channels 1..8 -> X,Y,Z,Rx,Ry,Rz,Slider,Slider; 9..12 -> buttons 1..4 (EdgeTX/ChiplessLRS layout).

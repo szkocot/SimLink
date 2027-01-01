@@ -15,7 +15,8 @@ Base: `villimikko/esp32-s3-elrs-receiver` at `a87959f` (v0.3.3). Two patches on 
 | Patch | What it does |
 | --- | --- |
 | [`0001-upstream-pr1-joystick.patch`](firmware/patches/0001-upstream-pr1-joystick.patch) | Upstream PR #1 by kilrah: USB-OTG Composite (TinyUSB): CDC serial port with the same commands + HID joystick. `TXJOY 1` switches USB from Serial/JTAG to OTG. `TXBOOT` or opening the port at 1200 baud enters the bootloader. |
-| [`0002-simlink-joystick-thermal.patch`](firmware/patches/0002-simlink-joystick-thermal.patch) | SimLink layout and thermal guard: 8 axes + 4 buttons (EdgeTX/ChiplessLRS layout: CH1..8 -> X, Y, Z, Rx, Ry, Rz, Slider, Slider; CH9..12 -> buttons 1..4), link lost = sticks mid, throttle and buttons low; joystick on by default (`TXJOY 0` off); `TXREBOOT` command; die temperature read once per second, warn from 60 °C, hard cut at 75 °C (neutral joystick + stop receive loop, latched until reset); one status line per second on CDC. |
+| [`0002-simlink-joystick-thermal.patch`](firmware/patches/0002-simlink-joystick-thermal.patch) | SimLink layout and thermal guard: 8 axes + 4 buttons (EdgeTX/ChiplessLRS layout: CH1..8 -> X, Y, Z, Rx, Ry, Rz, Slider, Dial; CH9..12 -> buttons 1..4), link lost = sticks mid, throttle and buttons low; joystick on by default (`TXJOY 0` off); `TXREBOOT` command; die temperature read once per second, warn from 60 °C, hard cut at 75 °C (neutral joystick + stop receive loop, latched until reset); one status line per second on CDC. |
+| [`0003-simlink-dial-axis.patch`](firmware/patches/0003-simlink-dial-axis.patch) | CH8 uses the HID `Dial` usage (0x37) instead of a second `Slider` — macOS/Chrome drop the duplicate usage, so the 8th axis was invisible (7 axes reported). |
 
 ### Build
 
@@ -23,7 +24,7 @@ Base: `villimikko/esp32-s3-elrs-receiver` at `a87959f` (v0.3.3). Two patches on 
 source ~/Projects/.simlink-idf/esp-idf/export.sh
 git clone -b v0.3.3 https://github.com/villimikko/esp32-s3-elrs-receiver.git receiver-fw
 cd receiver-fw
-git apply ../patches/0001-upstream-pr1-joystick.patch ../patches/0002-simlink-joystick-thermal.patch
+git apply ../patches/0001-upstream-pr1-joystick.patch ../patches/0002-simlink-joystick-thermal.patch ../patches/0003-simlink-dial-axis.patch
 idf.py -C firmware -B ../build-joy -DIDF_TARGET=esp32s3 build
 ```
 

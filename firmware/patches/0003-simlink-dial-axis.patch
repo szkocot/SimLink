@@ -1,0 +1,26 @@
+From 8e5e51b6818a5fb00263b6210fc3f1e43ff5857d Mon Sep 17 00:00:00 2001
+From: Szymon Kocot <478549+szkocot@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 11:49:13 +0100
+Subject: [PATCH 3/3] SimLink: CH8 is the Dial usage, not a second Slider
+ (Chrome and macOS drop the duplicate)
+
+---
+ firmware/main/targets/esp32s3/usb_joystick.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/firmware/main/targets/esp32s3/usb_joystick.c b/firmware/main/targets/esp32s3/usb_joystick.c
+index 33e5b05..7410831 100644
+--- a/firmware/main/targets/esp32s3/usb_joystick.c
++++ b/firmware/main/targets/esp32s3/usb_joystick.c
+@@ -27,7 +27,7 @@ static const uint8_t hid_descriptor[] = {
+     HID_USAGE_PAGE(HID_USAGE_PAGE_DESKTOP), HID_USAGE(HID_USAGE_DESKTOP_JOYSTICK), HID_COLLECTION(HID_COLLECTION_APPLICATION),
+         HID_USAGE(HID_USAGE_DESKTOP_X), HID_USAGE(HID_USAGE_DESKTOP_Y), HID_USAGE(HID_USAGE_DESKTOP_Z),
+         HID_USAGE(HID_USAGE_DESKTOP_RX), HID_USAGE(HID_USAGE_DESKTOP_RY), HID_USAGE(HID_USAGE_DESKTOP_RZ),
+-        HID_USAGE(HID_USAGE_DESKTOP_SLIDER), HID_USAGE(HID_USAGE_DESKTOP_SLIDER),
++        HID_USAGE(HID_USAGE_DESKTOP_SLIDER), HID_USAGE(HID_USAGE_DESKTOP_DIAL),
+         HID_LOGICAL_MIN(0), HID_LOGICAL_MAX_N(JOY_MAX, 2), HID_REPORT_SIZE(16), HID_REPORT_COUNT(JOY_AXES),
+         HID_INPUT(HID_DATA | HID_VARIABLE | HID_ABSOLUTE),
+         HID_USAGE_PAGE(HID_USAGE_PAGE_BUTTON), HID_USAGE_MIN(1), HID_USAGE_MAX(JOY_BUTTONS),
+-- 
+2.54.0 (Apple Git-157)
+
